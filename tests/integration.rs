@@ -304,6 +304,7 @@ fn build_test_app_inner_with_pool(
         backend_tier_strict: false,
         backend_probe_interval_secs: 2,
         dstack_socket_path: options.dstack_socket_path,
+        allow_plaintext_cache_salt: true,
         gpu_evidence_delegate_url: None,
         gpu_evidence_delegate_timeout_secs: 30,
         web_context_search_api_key: None,
@@ -352,6 +353,7 @@ fn build_test_app_inner_with_pool(
         Arc::new(vllm_proxy_rs::engine_load::EngineLoad::disabled()),
     ));
     let state = AppState {
+        cache_salt_key: std::sync::Arc::new(vllm_proxy_rs::cache_salt::EnclaveKey::testing()),
         models: None,
         api_key_cache: Default::default(),
         rerank_limiter: Default::default(),
@@ -4683,6 +4685,7 @@ fn build_test_app_with_cloud_api_retries(
         backend_tier_strict: false,
         backend_probe_interval_secs: 2,
         dstack_socket_path: "/var/run/dstack.sock".to_string(),
+        allow_plaintext_cache_salt: true,
         gpu_evidence_delegate_url: None,
         gpu_evidence_delegate_timeout_secs: 30,
         web_context_search_url: None,
@@ -4717,6 +4720,7 @@ fn build_test_app_with_cloud_api_retries(
     ]));
 
     let state = AppState {
+        cache_salt_key: std::sync::Arc::new(vllm_proxy_rs::cache_salt::EnclaveKey::testing()),
         models: None,
         api_key_cache: Default::default(),
         rerank_limiter: Default::default(),
@@ -8001,6 +8005,7 @@ fn build_test_app_with_ohttp(mock_url: &str) -> axum::Router {
         backend_tier_strict: false,
         backend_probe_interval_secs: 2,
         dstack_socket_path: "/var/run/dstack.sock".to_string(),
+        allow_plaintext_cache_salt: true,
         gpu_evidence_delegate_url: None,
         gpu_evidence_delegate_timeout_secs: 30,
         web_context_search_url: None,
@@ -8032,6 +8037,7 @@ fn build_test_app_with_ohttp(mock_url: &str) -> axum::Router {
     let backend_pool = Arc::new(backend_pool::BackendPool::new(vec![mock_url.to_string()]));
 
     let state = AppState {
+        cache_salt_key: std::sync::Arc::new(vllm_proxy_rs::cache_salt::EnclaveKey::testing()),
         models: None,
         api_key_cache: Default::default(),
         rerank_limiter: Default::default(),
@@ -8558,6 +8564,7 @@ async fn start_ohttp_server_with_relay_limit(
         backend_tier_strict: false,
         backend_probe_interval_secs: 2,
         dstack_socket_path: "/var/run/dstack.sock".to_string(),
+        allow_plaintext_cache_salt: true,
         gpu_evidence_delegate_url: None,
         gpu_evidence_delegate_timeout_secs: 30,
         web_context_search_url: None,
@@ -8580,6 +8587,7 @@ async fn start_ohttp_server_with_relay_limit(
     let backend_pool = Arc::new(backend_pool::BackendPool::new(vec![mock_url.to_string()]));
 
     let state = AppState {
+        cache_salt_key: std::sync::Arc::new(vllm_proxy_rs::cache_salt::EnclaveKey::testing()),
         models: None,
         api_key_cache: Default::default(),
         rerank_limiter: Default::default(),

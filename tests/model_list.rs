@@ -135,6 +135,7 @@ fn start(list: Option<&Value>, env: &[(&str, &str)], metrics: Option<PrometheusH
                 .timeout(timeout)
                 .build()?)
         },
+        cache_salt_key: Arc::new(cache_salt::EnclaveKey::testing()),
     };
     let state = if process.config.model_list.is_some() {
         model_list::app_state(process).expect("the list starts")
@@ -157,6 +158,7 @@ fn single_model_state(process: model_list::Process<'_>) -> AppState {
         http_client,
         metrics_handle,
         backend_client,
+        cache_salt_key,
     } = process;
     let mut backend_headers = reqwest::header::HeaderMap::new();
     if let Some(token) = &config.backend_token {
@@ -180,6 +182,7 @@ fn single_model_state(process: model_list::Process<'_>) -> AppState {
         Duration::from_secs(config.backend_probe_interval_secs) * 3,
     ));
     AppState {
+        cache_salt_key,
         signing: Arc::new(signing),
         cache: Arc::new(cache::ChatCache::new(
             &config.model_name,

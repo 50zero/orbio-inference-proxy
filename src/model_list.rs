@@ -1142,6 +1142,8 @@ pub struct Process<'a> {
     /// Builds a client with these default headers and the process's pool and
     /// timeout settings: one for each model that has a bearer or a priority.
     pub backend_client: &'a dyn Fn(reqwest::header::HeaderMap) -> anyhow::Result<reqwest::Client>,
+    /// Enclave key for engine `cache_salt` (`cache_salt::EnclaveKey::load`).
+    pub cache_salt_key: Arc<crate::cache_salt::EnclaveKey>,
 }
 
 /// The whole state of a process in list mode, with every model's background
@@ -1159,6 +1161,7 @@ pub fn app_state(process: Process<'_>) -> anyhow::Result<AppState> {
         http_client,
         metrics_handle,
         backend_client,
+        cache_salt_key,
     } = process;
     let models = ModelList::start(&config, &http_client, backend_client)?;
     // What every model's lane shares; each model's own numbers are on its
@@ -1221,6 +1224,7 @@ pub fn app_state(process: Process<'_>) -> anyhow::Result<AppState> {
         admission: Arc::new(AdmissionController::disabled()),
         models: Some(Arc::new(models)),
         config,
+        cache_salt_key,
     })
 }
 

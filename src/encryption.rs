@@ -767,6 +767,9 @@ pub fn encrypt_response_fields(
             }
         }
     }
+    if matches!(endpoint, Endpoint::ChatCompletions | Endpoint::Completions) {
+        strip_cached_tokens(value);
+    }
     Ok(())
 }
 
@@ -784,7 +787,9 @@ pub fn encrypt_streaming_chunk(
         retain_completion_fields(value, endpoint, true);
     }
     match endpoint {
-        Endpoint::ChatCompletions => encrypt_chat_response_choices(value, ctx, signing, true),
+        Endpoint::ChatCompletions => {
+            encrypt_chat_response_choices(value, ctx, signing, true)?;
+        }
         Endpoint::Completions => {
             // Completions streams emit choices[*].text (not delta)
             if let Some(choices) = value.get_mut("choices").and_then(|c| c.as_array_mut()) {
@@ -793,7 +798,6 @@ pub fn encrypt_streaming_chunk(
                     encrypt_completion_logprobs(choice, ctx, signing)?;
                 }
             }
-            Ok(())
         }
         // These endpoints don't use streaming — no fields to encrypt
         Endpoint::ImagesGenerations
@@ -801,7 +805,35 @@ pub fn encrypt_streaming_chunk(
         | Endpoint::Embeddings
         | Endpoint::AudioTranscriptions
         | Endpoint::Rerank
-        | Endpoint::Score => Ok(()),
+        | Endpoint::Score => {}
+    }
+    if matches!(endpoint, Endpoint::ChatCompletions | Endpoint::Completions) {
+        strip_cached_tokens(value);
+    }
+    Ok(())
+}
+
+/// Remove `usage.prompt_tokens_details.cached_tokens` from a sealed response.
+///
+/// Billing fields (`prompt_tokens`, `completion_tokens`, `total_tokens`) stay
+/// in the clear. An empty details object is removed with the counter. The
+/// usage report is built from the upstream body before this runs, so the
+/// proxy's own `cache_read_tokens` accounting is unchanged.
+fn strip_cached_tokens(value: &mut serde_json::Value) {
+    let Some(usage) = value.get_mut("usage").and_then(|u| u.as_object_mut()) else {
+        return;
+    };
+    let remove_details = if let Some(details) = usage
+        .get_mut("prompt_tokens_details")
+        .and_then(|d| d.as_object_mut())
+    {
+        details.remove("cached_tokens");
+        details.is_empty()
+    } else {
+        false
+    };
+    if remove_details {
+        usage.remove("prompt_tokens_details");
     }
 }
 
@@ -915,7 +947,9 @@ fn retain_completion_fields(value: &mut serde_json::Value, endpoint: Endpoint, s
             ],
         );
         if let Some(details) = usage.get_mut("prompt_tokens_details") {
-            object(details, &["cached_tokens", "audio_tokens"]);
+            // `cached_tokens` is dropped for every sealed response. Leaving it
+            // here would tell the gateway whether a prefix was already cached.
+            object(details, &["audio_tokens"]);
         }
         if let Some(details) = usage.get_mut("completion_tokens_details") {
             object(
@@ -1577,11 +1611,59 @@ mod tests {
         assert!(msg.get("matched_stop").is_none());
         assert_eq!(body["usage"]["prompt_tokens"], 3);
         assert_eq!(body["usage"]["completion_tokens"], 1);
-        assert_eq!(body["usage"]["prompt_tokens_details"]["cached_tokens"], 2);
+        assert!(body["usage"].get("prompt_tokens_details").is_none());
         let content = msg["content"].as_str().unwrap();
         assert!(content.chars().all(|c| c.is_ascii_hexdigit()));
         let raw = hex::decode(content).unwrap();
         assert!(raw.len() > 32 + 24 + 16);
+    }
+
+    #[test]
+    fn sealed_responses_drop_cached_tokens_and_keep_billing_counts() {
+        let signing = test_signing_pair();
+        let ctx = EncryptionContext {
+            algo: EncryptionAlgo::Ed25519,
+            client_pub_key: signing.ed25519.signing_address_bytes.clone(),
+            version: 2,
+            encrypt_all_fields: false,
+        };
+        let usage = serde_json::json!({
+            "prompt_tokens": 10,
+            "completion_tokens": 4,
+            "total_tokens": 14,
+            "prompt_tokens_details": {"cached_tokens": 7, "audio_tokens": 1}
+        });
+        let mut body = serde_json::json!({
+            "usage": usage,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}}]
+        });
+        encrypt_response_fields(&mut body, Endpoint::ChatCompletions, &ctx, &signing).unwrap();
+        assert_eq!(body["usage"]["prompt_tokens"], 10);
+        assert_eq!(body["usage"]["completion_tokens"], 4);
+        assert_eq!(body["usage"]["total_tokens"], 14);
+        assert!(body["usage"]["prompt_tokens_details"]
+            .get("cached_tokens")
+            .is_none());
+        assert_eq!(body["usage"]["prompt_tokens_details"]["audio_tokens"], 1);
+
+        let mut chunk = serde_json::json!({
+            "choices": [],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14,
+                      "prompt_tokens_details": {"cached_tokens": 7}}
+        });
+        encrypt_streaming_chunk(&mut chunk, Endpoint::ChatCompletions, &ctx, &signing).unwrap();
+        assert_eq!(chunk["usage"]["prompt_tokens"], 10);
+        assert_eq!(chunk["usage"]["total_tokens"], 14);
+        assert!(chunk["usage"].get("prompt_tokens_details").is_none());
+
+        let mut completion = serde_json::json!({
+            "choices": [{"text": "ok"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4,
+                      "prompt_tokens_details": {"cached_tokens": 2}}
+        });
+        encrypt_response_fields(&mut completion, Endpoint::Completions, &ctx, &signing).unwrap();
+        assert_eq!(completion["usage"]["prompt_tokens"], 3);
+        assert!(completion["usage"].get("prompt_tokens_details").is_none());
     }
 
     #[test]

@@ -21,6 +21,7 @@ Deployment target:
 - `GET /v1/signature/{id}?signing_algo=ed25519` adds `signature_kind: "provider_tee"`. `text` is `<model>:<sha256 hex of the exact request bytes>:<sha256 hex of the exact response bytes>`. The proxy does not compress or re-encode that response.
 - `GET /v1/model/list` (no auth) returns the one model in NEAR's catalog shape. `GET /v1/models` and `GET /healthz` are unchanged.
 - Signing keys still come from dstack KMS at `<MODEL_NAME>/ed25519-signing-key` and `<MODEL_NAME>/ecdsa-signing-key`, so they survive reboot for the same app id.
+- Authenticated `cache_salt` for E2EE requests. The client sends the salt as a v2 field ciphertext plus `cache_salt_mac` (HMAC-SHA256 over the message ciphertexts). The proxy checks the MAC before decryption and forwards `hex(HMAC-SHA256(k_enclave, client_pub_key || salt))`. A missing or bad MAC gets a fresh random salt. `cached_tokens` is removed from sealed responses. The canonical encoding, test vectors, and the `ALLOW_PLAINTEXT_CACHE_SALT` transition are in [docs/cache-salt.md](docs/cache-salt.md). `k_enclave` is dstack `GetKey` path `cache-salt/v1` (purpose `cache-salt`); without dstack the process uses a random key.
 
 ## Environment
 
@@ -41,6 +42,7 @@ Deployment target:
 | `VLLM_PROXY_MAX_REQUEST_SIZE` | `10485760` | Max chat/completions body bytes |
 | `VLLM_PROXY_STRICT_REQUEST_MODEL` | off | Set `1` so a body `model` other than `MODEL_NAME` is rejected |
 | `LISTEN_PORT` | `8000` | Listen port |
+| `ALLOW_PLAINTEXT_CACHE_SALT` | `1` | On a sealed request with no `cache_salt_mac`, still accept a plaintext `cache_salt` and namespace it with the enclave key. `0` drops those salts (a fresh random salt, no cache sharing). See [docs/cache-salt.md](docs/cache-salt.md) |
 
 NEAR's public `GET /v1/model/list` ([docs](https://docs.near.ai/api-reference/models/list-models-with-pricing)) uses `DecimalPrice`:
 

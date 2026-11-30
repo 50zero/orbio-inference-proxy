@@ -100,4 +100,6 @@ pub struct AppState {
     /// In-flight limit for `/v1/rerank` (`rerank_limit.rs`): per workspace
     /// for Cloud API keys, one shared pool for config tokens.
     pub rerank_limiter: Arc<rerank_limit::RerankLimiter>,
+    /// Enclave HMAC key for engine `cache_salt` namespaces (`cache_salt.rs`).
+    pub cache_salt_key: Arc<cache_salt::EnclaveKey>,
 }

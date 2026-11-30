@@ -79,10 +79,10 @@ async fn serve(
         auth.cloud_api_key.is_none(),
         state.config.priority_lower_first,
     );
-    // Engine prompt-cache namespace: set by the proxy for an `sk-` caller
-    // (bound to its organization and workspace), left as sent by a trusted
-    // caller. Before any branch so the agent loop inherits it.
-    crate::cache_salt::apply(&mut request_json, &auth)?;
+    // Direct callers without an owner are refused before encryption-header
+    // errors, as before. The salt itself is installed once the encryption
+    // context is known, still before decryption and before any branch.
+    crate::cache_salt::require_owner(&auth)?;
     // Gateway mode: an aggregator's `reasoning` object becomes the engine's
     // `reasoning_effort` switch (`enabled: false` → `none`), otherwise the
     // model keeps thinking and the caller pays for it.
@@ -104,6 +104,19 @@ async fn serve(
         encryption::require_model_pub_key(&headers, ctx, &state.signing)?;
     }
     let tracing_ids = tracing_ids.with_authenticated_context(&headers, &auth);
+
+    // Engine prompt-cache namespace. On the sealed path this authenticates
+    // `cache_salt` against the ciphertexts still in the body. Before
+    // decryption, and before any branch, so the agent loop inherits it.
+    crate::cache_salt::install(
+        &mut request_json,
+        &auth,
+        enc_ctx.as_ref(),
+        &state.signing,
+        &state.cache_salt_key,
+        state.config.allow_plaintext_cache_salt,
+        crate::cache_salt::BodyKind::Chat,
+    )?;
 
     // Request hash for signing: SHA256(wire body) by default. X-Request-Hash is only
     // honored when authenticated with config.token (trusted gateway); sk- clients
