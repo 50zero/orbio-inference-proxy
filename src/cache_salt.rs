@@ -15,10 +15,12 @@
 //!   be the v2/v3 field ciphertext of the plaintext salt, and `cache_salt_mac`
 //!   must be HMAC-SHA256 over the message ciphertexts as received (see
 //!   `docs/cache-salt.md`). A valid MAC yields
-//!   `hex(HMAC-SHA256(k_enclave, client_pub_key || salt))`. Anything else
-//!   becomes a fresh random salt, except a plaintext salt with no MAC while
-//!   `ALLOW_PLAINTEXT_CACHE_SALT` is on, which still goes through the sealed
-//!   derivation.
+//!   `hex(HMAC-SHA256(k_enclave, "sealed" || salt))`. The client public key
+//!   is not an input: sealNear mints a new key every request, and the gateway
+//!   already sees that key in the headers. Anything else becomes a fresh
+//!   random salt, except a plaintext salt with no MAC while
+//!   `ALLOW_PLAINTEXT_CACHE_SALT` is on, which uses the `"plain"` domain so a
+//!   salt observed in the clear cannot reach the sealed namespace.
 //!
 //! `k_enclave` comes from dstack `GetKey` at startup (`cache-salt/v1`). With
 //! no dstack guest agent the process uses a random key and logs a warning.
@@ -52,7 +54,10 @@ pub const DSTACK_KEY_PURPOSE: &str = "cache-salt";
 /// v3 request-field label for an encrypted `cache_salt`. v1/v2 use empty AAD.
 pub const CACHE_SALT_FIELD_LABEL: &str = "cache_salt";
 
-/// Domain tag prepended to an unsealed salt before the enclave HMAC.
+/// Domain tag for a salt whose MAC authenticated the ciphertexts.
+const SEALED_DOMAIN: &[u8] = b"sealed";
+
+/// Domain tag for a salt that arrived in the clear.
 const PLAIN_DOMAIN: &[u8] = b"plain";
 
 /// How long startup waits for dstack `GetKey` before falling back.
@@ -224,18 +229,19 @@ pub fn install(
     }
 }
 
-/// `hex(HMAC-SHA256(k_enclave, client_pub_key || salt))`.
-pub fn derive_sealed(key: &[u8], client_pub_key: &[u8], salt: &[u8]) -> String {
-    let mut data = Vec::with_capacity(client_pub_key.len() + salt.len());
-    data.extend_from_slice(client_pub_key);
-    data.extend_from_slice(salt);
-    hex::encode(hmac_sha256(key, &data))
+/// `hex(HMAC-SHA256(k_enclave, "sealed" || salt))`.
+pub fn derive_sealed(key: &[u8], salt: &[u8]) -> String {
+    derive_with_domain(key, SEALED_DOMAIN, salt)
 }
 
 /// `hex(HMAC-SHA256(k_enclave, "plain" || salt))`.
 pub fn derive_unsealed(key: &[u8], salt: &[u8]) -> String {
-    let mut data = Vec::with_capacity(PLAIN_DOMAIN.len() + salt.len());
-    data.extend_from_slice(PLAIN_DOMAIN);
+    derive_with_domain(key, PLAIN_DOMAIN, salt)
+}
+
+fn derive_with_domain(key: &[u8], domain: &[u8], salt: &[u8]) -> String {
+    let mut data = Vec::with_capacity(domain.len() + salt.len());
+    data.extend_from_slice(domain);
     data.extend_from_slice(salt);
     hex::encode(hmac_sha256(key, &data))
 }
@@ -365,13 +371,14 @@ fn sealed_engine_salt(
         };
         let expected = hmac_sha256(plain.as_bytes(), transcript);
         if expected.ct_eq(&mac).into() {
-            return derive_sealed(key.as_bytes(), &ctx.client_pub_key, plain.as_bytes());
+            return derive_sealed(key.as_bytes(), plain.as_bytes());
         }
         return random_salt();
     }
 
     // No MAC. An encrypted salt is not usable: the gateway could replay it
-    // with different messages. A plaintext salt is the transition path.
+    // with different messages. A plaintext salt stays in the "plain" domain,
+    // so a value the gateway already saw cannot enter the sealed namespace.
     let Some(salt_str) = salt_str.filter(|s| !s.is_empty()) else {
         return random_salt();
     };
@@ -380,7 +387,7 @@ fn sealed_engine_salt(
         return random_salt();
     }
     if allow_plaintext {
-        return derive_sealed(key.as_bytes(), &ctx.client_pub_key, salt_str.as_bytes());
+        return derive_unsealed(key.as_bytes(), salt_str.as_bytes());
     }
     random_salt()
 }
@@ -801,34 +808,26 @@ mod tests {
     }
 
     #[test]
-    fn derived_salts_match_the_documented_vectors_and_separate_clients() {
+    fn derived_salts_match_the_documented_vectors_and_keep_domains_apart() {
         let key = EnclaveKey::testing();
-        let client = vec![0x22; 32];
-        let other = vec![0x33; 32];
         assert_eq!(
-            derive_sealed(key.as_bytes(), &client, b"user-salt"),
-            "b273a03c9ecc63aa346391dc9eaf52454ae7e69972c9a0bd92f31c46fabe74f1"
-        );
-        assert_eq!(
-            derive_sealed(key.as_bytes(), &other, b"user-salt"),
-            "d494aaa116f2f5b189aecc85ff575a53d1d09fb86905102f5284f131650d2be6"
+            derive_sealed(key.as_bytes(), b"user-salt"),
+            "0125a90444a9b10d9689ded1ef1870c62e9ff682a3ccbf4acd98fd3b3d76b272"
         );
         assert_eq!(
             derive_unsealed(key.as_bytes(), b"user-salt"),
             "e296e62248d1ef9bc6c8576574e05b84fa0d8b83297c57d73a90d9022ea33608"
         );
         assert_ne!(
-            derive_sealed(key.as_bytes(), &client, b"user-salt"),
+            derive_sealed(key.as_bytes(), b"user-salt"),
             derive_unsealed(key.as_bytes(), b"user-salt")
         );
     }
 
     #[test]
-    fn valid_mac_derives_a_stable_per_client_salt_and_drops_the_mac() {
+    fn valid_mac_derives_a_stable_salt_that_ignores_the_client_key() {
         let server = server_pair();
-        let client = vec![0x22; 32];
-        let other = vec![0x33; 32];
-        let ctx = ctx_for(client.clone());
+        let ctx = ctx_for(vec![0x22; 32]);
         let content = "aabbccdd";
         let mut request = json!({"messages":[{"role":"user","content":content}]});
         let transcript = chat_transcript(&request).unwrap();
@@ -837,23 +836,21 @@ mod tests {
 
         let once = install_chat(request.clone(), &ctx, false);
         let twice = install_chat(request, &ctx, false);
-        let expected = derive_sealed(EnclaveKey::testing().as_bytes(), &client, b"user-salt");
+        let expected = derive_sealed(EnclaveKey::testing().as_bytes(), b"user-salt");
         assert_eq!(once[CACHE_SALT_FIELD], expected);
         assert_eq!(twice[CACHE_SALT_FIELD], expected);
         assert!(once.get(CACHE_SALT_MAC_FIELD).is_none());
         // Ciphertext is still in place for the decrypt step that follows.
         assert_eq!(once["messages"][0]["content"], content);
 
+        // A fresh reply key, the same salt, and the same ciphertexts share
+        // the namespace. sealNear mints a new key on every request.
         let mut other_body = json!({"messages":[{"role":"user","content":content}]});
         other_body[CACHE_SALT_FIELD] = json!(encrypt_to_server("user-salt", &server));
         other_body[CACHE_SALT_MAC_FIELD] = json!(mac_hex("user-salt", &transcript));
-        let other_ctx = ctx_for(other);
-        let separated = install_chat(other_body, &other_ctx, false);
-        assert_ne!(separated[CACHE_SALT_FIELD], expected);
-        assert_eq!(
-            separated[CACHE_SALT_FIELD],
-            derive_sealed(EnclaveKey::testing().as_bytes(), &[0x33; 32], b"user-salt")
-        );
+        let other_ctx = ctx_for(vec![0x33; 32]);
+        let again = install_chat(other_body, &other_ctx, false);
+        assert_eq!(again[CACHE_SALT_FIELD], expected);
     }
 
     #[test]
@@ -869,7 +866,7 @@ mod tests {
         request[CACHE_SALT_FIELD] = json!(encrypted.clone());
         request[CACHE_SALT_MAC_FIELD] = json!(mac);
 
-        let expected = derive_sealed(EnclaveKey::testing().as_bytes(), &[0x22; 32], b"user-salt");
+        let expected = derive_sealed(EnclaveKey::testing().as_bytes(), b"user-salt");
         let first = install_chat(request.clone(), &ctx, true);
         let second = install_chat(request, &ctx, true);
         for body in [&first, &second] {
@@ -896,9 +893,13 @@ mod tests {
             "messages":[{"role":"user","content":"aabbccdd"}],
             "cache_salt": "user-salt"
         });
-        let expected = derive_sealed(EnclaveKey::testing().as_bytes(), &[0x22; 32], b"user-salt");
+        let expected = derive_unsealed(EnclaveKey::testing().as_bytes(), b"user-salt");
         let allowed = install_chat(body.clone(), &ctx, true);
         assert_eq!(allowed[CACHE_SALT_FIELD], expected);
+        assert_ne!(
+            allowed[CACHE_SALT_FIELD],
+            derive_sealed(EnclaveKey::testing().as_bytes(), b"user-salt")
+        );
 
         let refused = install_chat(body, &ctx, false);
         let salt = refused[CACHE_SALT_FIELD].as_str().unwrap();
@@ -919,7 +920,7 @@ mod tests {
         let body = install_chat(request, &ctx, false);
         assert_eq!(
             body[CACHE_SALT_FIELD],
-            derive_sealed(EnclaveKey::testing().as_bytes(), &[0x22; 32], b"user-salt")
+            derive_sealed(EnclaveKey::testing().as_bytes(), b"user-salt")
         );
     }
 
@@ -975,5 +976,49 @@ mod tests {
             derive_unsealed(key.as_bytes(), bound.as_bytes())
         );
         assert_ne!(direct_body[CACHE_SALT_FIELD], "user-salt");
+    }
+
+    /// A 64-character hex salt is the string callers already send. The
+    /// plaintext path takes those characters as the salt, the same string the
+    /// proxy accepted before the enclave derivation, and does not hex-decode
+    /// them or treat the short hex as a ciphertext.
+    #[test]
+    fn plaintext_path_accepts_a_64_hex_salt_as_the_string() {
+        let server = server_pair();
+        let key = EnclaveKey::testing();
+        let salt = "ab".repeat(32);
+        assert_eq!(salt.len(), 64);
+        let as_text = derive_unsealed(key.as_bytes(), salt.as_bytes());
+        let decoded = hex::decode(&salt).unwrap();
+        assert_ne!(as_text, derive_unsealed(key.as_bytes(), &decoded));
+        assert_ne!(as_text, salt);
+
+        let mut body = json!({"messages":[{"role":"user","content":"hi"}]});
+        body[CACHE_SALT_FIELD] = json!(salt);
+        install(
+            &mut body,
+            &trusted(),
+            None,
+            &server,
+            &key,
+            true,
+            BodyKind::Chat,
+        )
+        .unwrap();
+        assert_eq!(body[CACHE_SALT_FIELD], as_text);
+
+        // The same cleartext salt on a sealed request, with the transition
+        // flag on and no MAC, stays in the plain domain.
+        let ctx = ctx_for(vec![0x22; 32]);
+        let sealed = install_chat(
+            json!({"messages":[{"role":"user","content":"aabbccdd"}], "cache_salt": salt}),
+            &ctx,
+            true,
+        );
+        assert_eq!(sealed[CACHE_SALT_FIELD], as_text);
+        assert_ne!(
+            sealed[CACHE_SALT_FIELD],
+            derive_sealed(key.as_bytes(), salt.as_bytes())
+        );
     }
 }

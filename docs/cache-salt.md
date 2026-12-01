@@ -93,12 +93,20 @@ constant-time compare of the 32-byte digests.
 When the MAC is present and valid, the engine receives
 
 ```text
-hex(HMAC-SHA256(k_enclave, client_pub_key || salt_utf8))
+hex(HMAC-SHA256(k_enclave, "sealed" || salt_utf8))
 ```
 
-`client_pub_key` is the raw header bytes stored on the encryption context
-after parsing (v3: the canonical reply key). `||` is raw concatenation, with
-no length prefix. `salt_utf8` is the UTF-8 of the decrypted salt string.
+`"sealed"` is the six ASCII bytes `73 65 61 6c 65 64`. `||` is raw
+concatenation, with no length prefix. `salt_utf8` is the UTF-8 of the
+decrypted salt string.
+
+The client public key is not an input. The client adapter (sealNear) mints a
+fresh reply key on every request, so a salt bound to that key would change
+every turn and the prefix cache would never hit. The key is also sent in
+`X-Client-Pub-Key`, which the gateway already sees, so binding to it would
+not hide the namespace. A verbatim replay of the user's whole sealed request
+(the same ciphertexts, the same salt, the same MAC) is the same namespace,
+which tells the gateway nothing it did not already send.
 
 Otherwise the proxy strips any client salt and sends a fresh 32 random bytes,
 hex-encoded, so the request does not share a cache entry:
@@ -115,10 +123,17 @@ A request is not rejected for a bad MAC. Cache sharing is simply withheld.
 blank is on; anything else is off).
 
 When it is on, a **plaintext** `cache_salt` on a sealed request that has
-**no** `cache_salt_mac` is accepted and passed through the sealed derivation
-above (`client_pub_key || salt`). A value that decrypts is not plaintext.
-When the flag is off, that plaintext salt is dropped and replaced with a
-fresh random salt.
+**no** `cache_salt_mac` is accepted and passed through the plaintext
+derivation below (`"plain" || salt`). A 64-character hex string is that
+plaintext salt: it is the characters the caller sent, not a decoded 32-byte
+value, and it is too short to be a v2 ciphertext. A value that decrypts is
+not plaintext. When the flag is off, that plaintext salt is dropped and
+replaced with a fresh random salt.
+
+A salt the gateway has seen in the clear therefore cannot be reused, even
+inside a later MAC, to land in the sealed namespace. Clients that move from
+plaintext to sealed should start a fresh salt rather than reuse the old
+string: the two domains do not share cache entries.
 
 The flag does not accept a plaintext salt that is accompanied by a MAC, and
 it does not accept an encrypted salt that has no MAC.
@@ -138,7 +153,9 @@ hex(HMAC-SHA256(k_enclave, "plain" || salt_utf8))
 `plain` is the five ASCII bytes `70 6c 61 69 6e`. A config-token caller that
 omitted `cache_salt` still gets no field. The `"plain"` prefix is what keeps
 a plaintext caller out of a sealed caller's namespace: the sealed input
-starts with the client public key, not those five bytes.
+starts with `sealed`, not those five bytes. A 64-character hex salt is
+accepted as that string, the same characters the proxy took as the client's
+salt before this derivation existed.
 
 `cache_salt_mac` on an unsealed request is removed and ignored.
 
@@ -202,8 +219,10 @@ MAC `a51a0f5bb57dea9e3d7b35d409866234dfa63aa4d89c6b694bb19caca75a0ec5`.
 
 | Input | Engine salt |
 | --- | --- |
-| Sealed, `client_pub_key` 32 bytes of `0x22` | `b273a03c9ecc63aa346391dc9eaf52454ae7e69972c9a0bd92f31c46fabe74f1` |
-| Sealed, `client_pub_key` 32 bytes of `0x33` | `d494aaa116f2f5b189aecc85ff575a53d1d09fb86905102f5284f131650d2be6` |
+| Sealed (`sealed` \|\| `user-salt`) | `0125a90444a9b10d9689ded1ef1870c62e9ff682a3ccbf4acd98fd3b3d76b272` |
 | Unsealed (`plain` \|\| `user-salt`) | `e296e62248d1ef9bc6c8576574e05b84fa0d8b83297c57d73a90d9022ea33608` |
+| Plaintext, salt `ab` repeated to 64 hex characters | `82c635bab86d5de3cc22bf3962e29ad3d0d3832a72ef0e8a9bd5e4ef53f24a74` |
 
-The two sealed rows differ, and both differ from the unsealed row.
+The sealed row and the unsealed row differ. The 64-hex row is
+`HMAC(k_enclave, "plain" ||` the 64 characters`)`, not the HMAC of the
+32 bytes those characters decode to (`7a5bad3beb418ecf72b98ccd570a9dfc5469d502612522854eff38a95e97dc18`).

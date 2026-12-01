@@ -101,11 +101,7 @@ async fn valid_mac_reaches_the_engine_as_the_derived_salt_and_hides_cached_token
     let forwarded: Value = serde_json::from_slice(&received[0].body).unwrap();
     assert_eq!(forwarded["messages"][0]["content"], "hello sealed");
     assert!(forwarded.get("cache_salt_mac").is_none());
-    let expected = cache_salt::derive_sealed(
-        EnclaveKey::testing().as_bytes(),
-        &client_pub(),
-        b"user-salt",
-    );
+    let expected = cache_salt::derive_sealed(EnclaveKey::testing().as_bytes(), b"user-salt");
     assert_eq!(forwarded["cache_salt"], expected);
 
     assert_eq!(json["usage"]["prompt_tokens"], 4);
@@ -148,11 +144,7 @@ async fn invalid_mac_still_serves_but_does_not_reuse_a_salt() {
             json["cache_salt"].as_str().unwrap().to_string()
         })
         .collect();
-    let derived = cache_salt::derive_sealed(
-        EnclaveKey::testing().as_bytes(),
-        &client_pub(),
-        b"user-salt",
-    );
+    let derived = cache_salt::derive_sealed(EnclaveKey::testing().as_bytes(), b"user-salt");
     assert_ne!(salts[0], salts[1]);
     assert_ne!(salts[0], derived);
     assert_ne!(salts[1], derived);
