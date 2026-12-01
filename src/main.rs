@@ -147,6 +147,10 @@ async fn main() -> anyhow::Result<()> {
 
     // Initialize signing keys
     let signing = signing::SigningPair::init(&config.model_name, config.dev_mode).await?;
+    // Engine cache-salt namespace. dstack GetKey when the socket answers;
+    // otherwise a random per-process key (the warning is in `EnclaveKey::load`).
+    let cache_salt_key =
+        Arc::new(vllm_proxy_rs::cache_salt::EnclaveKey::load(&config.dstack_socket_path).await);
     info!(
         ecdsa_address = %signing.ecdsa.signing_address,
         ed25519_address = %signing.ed25519.signing_address,
@@ -167,6 +171,7 @@ async fn main() -> anyhow::Result<()> {
             http_client: build_http_client(&config, None)?,
             metrics_handle: metrics_middleware::setup_metrics_recorder(),
             backend_client: &|headers| Ok(build_http_client(&config, Some(headers))?),
+            cache_salt_key: cache_salt_key.clone(),
         })?;
         if fell_back {
             usage_report::record_fallback_to_http();
@@ -369,6 +374,7 @@ async fn main() -> anyhow::Result<()> {
         backend_affinity,
         admission,
         models: None,
+        cache_salt_key,
     };
 
     // Spawn background attestation cache refresh task.

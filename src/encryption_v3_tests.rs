@@ -501,10 +501,8 @@ fn v3_filters_nested_response_extensions() {
             response["choices"][0]["logprobs"]["content"][0]["logprob"],
             -0.1
         );
-        assert_eq!(
-            response["usage"]["prompt_tokens_details"]["cached_tokens"],
-            1
-        );
+        assert_eq!(response["usage"]["prompt_tokens"], 2);
+        assert!(response["usage"].get("prompt_tokens_details").is_none());
     }
 }
 

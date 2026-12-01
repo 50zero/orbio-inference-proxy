@@ -1,6 +1,8 @@
 //! `cache_salt` on chat/completions: a Cloud API key caller always gets a
-//! proxy-set value bound to its organization and workspace; a config-token
-//! caller's body keeps whatever it sent.
+//! proxy-set value bound to its organization and workspace, then passed
+//! through the enclave derivation. A config-token caller's string salt is
+//! namespaced the same way (`HMAC(k_enclave, "plain" || salt)`) and is not
+//! forwarded raw; a missing salt stays missing.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -241,8 +243,11 @@ async fn direct_client_value_is_isolated_and_never_forwarded() {
 }
 
 #[tokio::test]
-async fn trusted_caller_cache_salt_passes_through_unchanged() {
+async fn trusted_caller_salt_is_namespaced_and_not_forwarded_raw() {
     let h = harness().await;
+    let key = vllm_proxy_rs::cache_salt::EnclaveKey::testing();
+    let expected =
+        vllm_proxy_rs::cache_salt::derive_unsealed(key.as_bytes(), b"gateway-derived-value");
     for uri in ROUTES {
         for stream in [false, true] {
             let body = body_for(uri, stream, Some(json!("gateway-derived-value")));
@@ -250,7 +255,7 @@ async fn trusted_caller_cache_salt_passes_through_unchanged() {
             assert_eq!(status, StatusCode::OK);
             assert_eq!(
                 forwarded.expect("request reached the backend"),
-                Some(json!("gateway-derived-value")),
+                Some(json!(expected)),
                 "{uri} stream={stream}"
             );
             // A trusted caller without a value gets none added.

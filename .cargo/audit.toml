@@ -1,0 +1,6 @@
+# cargo audit does not read deny.toml. Keep the two ignore lists in step.
+[advisories]
+ignore = [
+    "RUSTSEC-2026-0441",
+    "RUSTSEC-2026-0620",
+]

@@ -70,12 +70,22 @@ async fn serve(
         auth.cloud_api_key.is_none(),
         state.config.priority_lower_first,
     );
-    // Engine prompt-cache namespace; see the chat route.
-    crate::cache_salt::apply(&mut request_json, &auth)?;
+    // See the chat route: owner check first, then the salt once encryption
+    // headers are known, before decryption.
+    crate::cache_salt::require_owner(&auth)?;
 
     // Extract encryption context from headers
     let enc_ctx = encryption::extract_encryption_context(&headers)?;
     let tracing_ids = tracing_ids.with_authenticated_context(&headers, &auth);
+    crate::cache_salt::install(
+        &mut request_json,
+        &auth,
+        enc_ctx.as_ref(),
+        &state.signing,
+        &state.cache_salt_key,
+        state.config.allow_plaintext_cache_salt,
+        crate::cache_salt::BodyKind::Completion,
+    )?;
 
     let original_request_hash = Some(resolve_request_hash_for_signing(
         &headers,

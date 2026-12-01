@@ -132,6 +132,15 @@ fn env_bool(name: &str) -> bool {
     env::var(name).map(|v| parse_bool(&v)).unwrap_or(false)
 }
 
+/// Boolean flag that is on when the variable is unset or blank.
+fn env_flag_default_on(name: &str) -> bool {
+    match env::var(name) {
+        Err(_) => true,
+        Ok(raw) if raw.trim().is_empty() => true,
+        Ok(raw) => parse_bool(raw.trim()),
+    }
+}
+
 /// `VLLM_PROXY_PRIORITY_SIZE_TIERS`: unset or blank = off, malformed = startup error.
 fn priority_size_tiers_from_env() -> anyhow::Result<Option<crate::priority::SizeTiers>> {
     const NAME: &str = "VLLM_PROXY_PRIORITY_SIZE_TIERS";
@@ -1036,6 +1045,12 @@ pub struct Config {
     /// `/v1/models` still passes). Default: `/var/run/dstack.sock`.
     pub dstack_socket_path: String,
 
+    /// Accept a plaintext `cache_salt` on a sealed request that has no
+    /// `cache_salt_mac` (`ALLOW_PLAINTEXT_CACHE_SALT`, default on). The salt
+    /// is still passed through the enclave derivation. Set `0` to drop those
+    /// salts. See `docs/cache-salt.md`.
+    pub allow_plaintext_cache_salt: bool,
+
     // Agent loop (server-side web_context_search tool)
     /// Brave LLM Context API endpoint. When unset, requests advertising the
     /// `{"type":"web_context_search"}` tool are rejected with 400. All
@@ -1651,6 +1666,7 @@ impl Config {
                 )?,
             },
             dstack_socket_path: env_or("DSTACK_SOCKET_PATH", "/var/run/dstack.sock"),
+            allow_plaintext_cache_salt: env_flag_default_on("ALLOW_PLAINTEXT_CACHE_SALT"),
             web_context_search_url: env::var("WEB_CONTEXT_SEARCH_URL")
                 .ok()
                 .filter(|s| !s.is_empty()),

@@ -211,6 +211,7 @@ fn build_gateway_with_state(mock_url: &str, options: GatewayOptions) -> (axum::R
         long_context_above_tokens: options.long_context_above_tokens,
         backend_tier_strict: options.backend_tier_strict,
         dstack_socket_path: "/nonexistent/dstack.sock".to_string(),
+        allow_plaintext_cache_salt: true,
         gpu_evidence_delegate_url: None,
         gpu_evidence_delegate_timeout_secs: 30,
         web_context_search_api_key: None,
@@ -290,6 +291,7 @@ fn build_gateway_with_state(mock_url: &str, options: GatewayOptions) -> (axum::R
         1_200,
     ));
     let state = AppState {
+        cache_salt_key: std::sync::Arc::new(vllm_proxy_rs::cache_salt::EnclaveKey::testing()),
         models: None,
         api_key_cache: Default::default(),
         rerank_limiter: Default::default(),

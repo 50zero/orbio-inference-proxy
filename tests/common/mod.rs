@@ -154,6 +154,7 @@ pub(crate) fn build_test_app(mock_url: &str, options: TestAppOptions) -> axum::R
         dstack_socket_path: options
             .dstack_socket_path
             .unwrap_or_else(|| "/var/run/dstack.sock".to_string()),
+        allow_plaintext_cache_salt: true,
         gpu_evidence_delegate_url: None,
         gpu_evidence_delegate_timeout_secs: 30,
         web_context_search_api_key: None,
@@ -186,6 +187,7 @@ pub(crate) fn build_test_app(mock_url: &str, options: TestAppOptions) -> axum::R
     ]));
 
     let state = AppState {
+        cache_salt_key: std::sync::Arc::new(vllm_proxy_rs::cache_salt::EnclaveKey::testing()),
         models: None,
         api_key_cache: Default::default(),
         rerank_limiter: options.rerank_limiter.unwrap_or_default(),

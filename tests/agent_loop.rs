@@ -157,6 +157,7 @@ fn build_agent_loop_app_with_cloud_and_idle(
         backend_tier_strict: false,
         backend_probe_interval_secs: 2,
         dstack_socket_path: "/var/run/dstack.sock".to_string(),
+        allow_plaintext_cache_salt: true,
         gpu_evidence_delegate_url: None,
         gpu_evidence_delegate_timeout_secs: 30,
         web_context_search_url: brave_url.map(String::from),
@@ -188,6 +189,7 @@ fn build_agent_loop_app_with_cloud_and_idle(
     ]));
 
     let state = AppState {
+        cache_salt_key: std::sync::Arc::new(vllm_proxy_rs::cache_salt::EnclaveKey::testing()),
         models: None,
         api_key_cache: Default::default(),
         rerank_limiter: Default::default(),

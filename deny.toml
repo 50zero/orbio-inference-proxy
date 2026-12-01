@@ -8,6 +8,12 @@ ignore = [
     # when the toolchain moves to 1.94.1 and the AWS crates are updated.
     { id = "RUSTSEC-2026-0441", reason = "unmaintained pin-utils via aws-smithy; fix needs Rust 1.94.1 (Dockerfile pins 1.93.0)" },
     { id = "RUSTSEC-2026-0543", reason = "transitive Chrono dependency in the event envelope" },
+    # curve25519-dalek 5.x (ed25519-dalek, x25519-dalek) is 5.1.0, which is the
+    # patched release. crypto_box 0.9.1 still requires dalek ^4 and only calls
+    # MontgomeryPoint; the advisory's bug is in the Edwards/Ristretto AVX-512
+    # backend, which 4.1.3 selects on nightly only. The image pins stable Rust.
+    # Drop this when crypto_box no longer pulls dalek 4.
+    { id = "RUSTSEC-2026-0620", reason = "dalek 4.1.3 via crypto_box 0.9.1 (X25519 only, AVX-512 backend is nightly-only); dalek 5 is patched at 5.1.0" },
 ]
 
 [licenses]
