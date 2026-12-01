@@ -978,6 +978,46 @@ mod tests {
         assert_ne!(direct_body[CACHE_SALT_FIELD], "user-salt");
     }
 
+    /// A gateway that has seen a salt in the clear cannot reach `sealed||salt`
+    /// by attaching a MAC, and a valid encrypted salt is not pulled into the
+    /// plain domain by a nearby plaintext-looking string.
+    #[test]
+    fn downgrade_cannot_enter_the_sealed_namespace() {
+        let server = server_pair();
+        let key = EnclaveKey::testing();
+        let ctx = ctx_for(vec![0x22; 32]);
+        let salt = "ab".repeat(32);
+
+        // Plaintext 64-hex salt plus a MAC that would be valid for that
+        // string. Decryption fails, so this is not a sealed salt, and the
+        // MAC being present keeps it out of the plain domain as well.
+        let mut forged = json!({"messages":[{"role":"user","content":"aabbccdd"}]});
+        let transcript = chat_transcript(&forged).unwrap();
+        forged[CACHE_SALT_FIELD] = json!(salt.clone());
+        forged[CACHE_SALT_MAC_FIELD] = json!(mac_hex(&salt, &transcript));
+        let forged_out = install_chat(forged, &ctx, true);
+        let got = forged_out[CACHE_SALT_FIELD].as_str().unwrap().to_string();
+        assert_ne!(got, derive_sealed(key.as_bytes(), salt.as_bytes()));
+        assert_ne!(got, derive_unsealed(key.as_bytes(), salt.as_bytes()));
+        assert_ne!(got, salt);
+
+        // Encrypted salt, valid MAC, and a plaintext-looking field that is
+        // outside the transcript. The engine salt stays in the sealed domain.
+        let mut sealed = json!({
+            "messages": [{"role": "user", "content": "aabbccdd"}],
+            "user": salt,
+        });
+        let transcript = chat_transcript(&sealed).unwrap();
+        sealed[CACHE_SALT_FIELD] = json!(encrypt_to_server("user-salt", &server));
+        sealed[CACHE_SALT_MAC_FIELD] = json!(mac_hex("user-salt", &transcript));
+        let sealed_out = install_chat(sealed, &ctx, true);
+        assert_eq!(
+            sealed_out[CACHE_SALT_FIELD],
+            derive_sealed(key.as_bytes(), b"user-salt")
+        );
+        assert_ne!(sealed_out["user"], sealed_out[CACHE_SALT_FIELD]);
+    }
+
     /// A 64-character hex salt is the string callers already send. The
     /// plaintext path takes those characters as the salt, the same string the
     /// proxy accepted before the enclave derivation, and does not hex-decode
